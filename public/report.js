@@ -979,22 +979,36 @@ function timelineHtml(wrap) {
 // column — is exactly what a list of fact-checks wants. So the cells say
 // almost nothing: `border` and `cellpadding` on the table draw the lines
 // wherever that stylesheet is not there, such as in the CMS's own editor.
+// A cell holding a date, a language or a list of flags is short, and the
+// website's article column is only ~635px wide: with no help, the browser
+// shrinks those columns below the width of their own words and breaks them
+// letter by letter ("En glis h", "Fla gs"). `nowrap` keeps each short cell on
+// one line, and the CMS keeps the attribute (checked against a published
+// story). Long cells are left to wrap as they should.
+const SHORT_CELL = 12;
+
 function dataTableHtml(node) {
-  const headers = [...node.querySelectorAll('thead th')].map((th) => escapeHtml(squash(th.textContent)));
+  const headers = [...node.querySelectorAll('thead th')].map((th) => {
+    const text = squash(th.textContent);
+    return { html: escapeHtml(text), short: text.length <= SHORT_CELL };
+  });
   const rows = [...node.querySelectorAll('tbody tr')].map((tr) =>
-    [...tr.children].map((td) => unwrap(inlineHtml(td)))
+    [...tr.children].map((td) => ({
+      html: unwrap(inlineHtml(td)),
+      short: squash(td.textContent).length <= SHORT_CELL,
+    }))
   );
   if (!rows.length) return '';
   const head = headers.length
-    ? `<thead>\n<tr>${headers.map((h) => `<th align="left">${h}</th>`).join('')}</tr>\n</thead>`
+    ? `<thead>\n<tr>${headers
+        .map((h) => `<th align="left"${h.short ? ' nowrap' : ''}>${h.html}</th>`)
+        .join('')}</tr>\n</thead>`
     : '';
   const body = rows
     .map(
       (cells) =>
         `<tr>${cells
-          // The first column of both tables is the date, which reads badly
-          // when it is split over two lines.
-          .map((c, i) => `<td valign="top"${i === 0 ? ' nowrap' : ''}>${c || '&nbsp;'}</td>`)
+          .map((c) => `<td valign="top"${c.short ? ' nowrap' : ''}>${c.html || '&nbsp;'}</td>`)
           .join('')}</tr>`
     )
     .join('\n');
