@@ -563,13 +563,24 @@ function truncate(str, max) {
 // every chart, the theme assessment, the data notes, the appendix and the
 // footnote, in the same order. It is read from the #report article itself
 // (not rebuilt from the reply), so anything the page shows ends up in the
-// story too. The CMS only gets plain tags — <h4>, <p>, <ul>/<li>, <strong>,
-// <em> and <a> — like the sample's story, so:
+// story too.
+//
+// The charts are drawn a second time, as HTML tables ("charts as table cells"
+// below). The CMS keeps the story's HTML exactly as it is sent, but the
+// website prints it with its own stylesheet and none of this app's CSS, so a
+// chart cannot use a class name — a coloured, sized table cell is a bar that
+// needs no stylesheet at all. Everything else stays plain tags — <h4>, <p>,
+// <ul>/<li>, <table>, <strong>, <em> and <a> — like the sample's story, so:
 //   • section titles become <h4>; chart and theme titles <p><strong>;
-//   • a chart becomes the list of its numbers ("Hindi: 48.8% (59)");
-//   • a table becomes a list, its cells joined with " · ";
+//   • the four stat cards become a two-by-two box of big numbers;
+//   • the topic and target bars, the share bars and the month chart become
+//     bars built from table cells, each with its number beside it;
+//   • the dot timeline becomes one strip of squares per theme, one square a
+//     day, darker where more fact-checks were published;
+//   • a table stays a table, with its own lines;
+//   • a chart, the key highlights and the data notes sit in a bordered card;
 //   • the headline is left out (it is the story's `heading`), and so are the
-//     timeline's axis labels, which mean nothing without the chart.
+//     timeline's axis labels, which the strip writes itself.
 // Every piece of text is escaped, so nothing can turn into a tag.
 
 const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -636,6 +647,386 @@ function timelineRowText(row) {
   return escapeHtml(`${name}${count ? ` (${count})` : ''}${dates ? `: ${dates}` : ''}`);
 }
 
+// ---------- charts as table cells ----------
+// The website prints the story's HTML with its own stylesheet, not this app's,
+// so a chart here has to carry its own look. Each one is a plain <table> whose
+// coloured cells are the bars, and every cell says its size and colour twice:
+// once as the old HTML attributes (width, height, bgcolor, align, valign) and
+// once as an inline style, so a bar still shows if the CMS keeps only one of
+// the two. Every bar also carries its number as text, so even a story stripped
+// back to plain text keeps all the figures. The colours are the page's own
+// series colours (report.css .rp-c0 … .rp-cother), so the published story and
+// the page look the same.
+
+const STORY_COLORS = ['#2f7ed8', '#e8693a', '#159570', '#d99400'];
+const STORY_OTHER = '#a8a69e';
+const STORY_LINE = '#dddddd';
+const STORY_SUB = '#666666';
+// The timeline's squares: none, one, two, three or more fact-checks.
+const STORY_SHADES = ['#f1efe9', '#9cc1ea', '#5e9bda', '#2f7ed8'];
+// How many squares one timeline strip holds; a longer range groups days.
+const TIMELINE_CELLS = 46;
+
+// 62.4 → "62.40%". Clamped, and never quite zero, so one fact-check out of a
+// hundred is still a thin visible sliver instead of nothing at all.
+const cellWidth = (percent) => `${Math.min(100, Math.max(0.4, Number(percent) || 0)).toFixed(2)}%`;
+
+// The <table> tag a chart starts with. `spacing` of 1 leaves a hairline gap
+// between cells (the timeline's squares); `padding` and `border` are the old
+// attributes, which keep a table readable even if every style is dropped.
+const chartTable = ({ style = '', spacing = 0, padding = 0, border = 0 } = {}) =>
+  `<table width="100%" border="${border}" cellpadding="${padding}" cellspacing="${spacing}"` +
+  ` style="width:100%;${spacing ? '' : 'border-collapse:collapse;'}${style}">`;
+
+// The table a bar or a strip of squares sits in: its cells hold nothing but a
+// &nbsp;, shrunk to 1px here so no cell is taller than the bar itself.
+const barTable = (style = '', spacing = 0) =>
+  chartTable({ style: `font-size:1px;line-height:1px;${style}`, spacing });
+
+// One coloured piece of a bar. With no text it holds a &nbsp; (barTable()
+// shrinks it), so the cell can never collapse to nothing if the CMS drops the
+// height; with text — a share, on a piece wide enough to hold it — the figure
+// is written inside the piece in white.
+function barPiece(percent, color, text = '', height = 15) {
+  const w = cellWidth(percent);
+  const type = text ? `font-size:11px;line-height:${height}px;color:#ffffff;` : '';
+  return (
+    `<td width="${w}" height="${height}" bgcolor="${color}"${text ? ' align="center"' : ''}` +
+    ` style="width:${w};height:${height}px;background-color:${color};${type}">` +
+    `${text ? escapeHtml(text) : '&nbsp;'}</td>`
+  );
+}
+
+// The empty rest of a bar's track, so every bar is measured on the same scale.
+const barRest = (percent) =>
+  percent > 0.3
+    ? `<td width="${cellWidth(percent)}" style="width:${cellWidth(percent)};">&nbsp;</td>`
+    : '';
+
+// Horizontal bars, one row each: the label, the bar, then the number.
+// A row is {label, value, pieces, text, strong}. `value` is the length of the
+// bar, measured against the longest one; `pieces` ([{value, color}]) splits it
+// into parts (the month chart's AI share), and without it the whole bar is one
+// colour. `strong` prints the label in bold (a month the report covers).
+function barRowsHtml(rows, labelWidth = '32%') {
+  const max = Math.max(1, ...rows.map((r) => Number(r.value) || 0));
+  const body = rows
+    .map((r) => {
+      const pieces = (r.pieces && r.pieces.length
+        ? r.pieces
+        : [{ value: r.value, color: STORY_COLORS[0] }]
+      ).filter((p) => (Number(p.value) || 0) > 0);
+      let used = 0;
+      const cells = pieces
+        .map((p) => {
+          const percent = Math.min(100, Math.max(0.4, ((Number(p.value) || 0) / max) * 100));
+          used += percent;
+          return barPiece(percent, p.color);
+        })
+        .join('');
+      const label = escapeHtml(r.label);
+      const value = escapeHtml(r.text == null ? String(r.value ?? '') : r.text);
+      return (
+        '<tr>' +
+        `<td width="${labelWidth}" align="right" valign="middle" style="width:${labelWidth};padding:3px 8px 3px 0;font-size:13px;line-height:1.3;">` +
+        `${r.strong ? `<strong>${label}</strong>` : label}</td>` +
+        `<td valign="middle" style="padding:3px 0;">${barTable()}<tr>${cells}${barRest(100 - used)}</tr></table></td>` +
+        `<td width="1%" align="right" valign="middle" style="padding:3px 0 3px 8px;font-size:12px;color:#555555;white-space:nowrap;">${value}</td>` +
+        '</tr>'
+      );
+    })
+    .join('\n');
+  return `${chartTable({ style: 'margin:6px 0 10px;' })}\n${body}\n</table>`;
+}
+
+// The key under a chart: a coloured chip and its name, one to a line, so a
+// long name never breaks the row. `items` are {label, color}, and the label is
+// HTML already (escaped by whoever built it).
+function legendHtml(items) {
+  const rows = items
+    .filter((i) => i.label)
+    .map(
+      (i) =>
+        '<tr>' +
+        `<td width="14" height="12" bgcolor="${i.color}" style="width:14px;height:12px;background-color:${i.color};">&nbsp;</td>` +
+        '<td width="8" style="width:8px;">&nbsp;</td>' +
+        `<td style="padding:1px 0;font-size:13px;line-height:1.35;">${i.label}</td>` +
+        '</tr>'
+    )
+    .join('\n');
+  return rows ? `${barTable('margin:4px 0 8px;')}\n${rows}\n</table>` : '';
+}
+
+// [0,0,1,1,1,0] → three runs: {value, from, length} each. Neighbouring cells
+// holding the same number are drawn as one cell that spans them.
+function runs(values) {
+  const out = [];
+  values.forEach((value, i) => {
+    const last = out[out.length - 1];
+    if (last && last.value === value) last.length += 1;
+    else out.push({ value, from: i, length: 1 });
+  });
+  return out;
+}
+
+// The colour behind one segment or swatch, from the class the page gave it.
+function seriesColor(node) {
+  for (let i = 0; i < STORY_COLORS.length; i += 1) {
+    if (node.classList.contains(`rp-c${i}`)) return STORY_COLORS[i];
+  }
+  return STORY_OTHER;
+}
+
+// The four numbers at the top of the report, as a two-by-two box of cards.
+function statsHtml(node) {
+  const cards = [...node.querySelectorAll('.rp-stat')].map((stat) => ({
+    label: squash(stat.querySelector('.rp-stat-label')?.textContent),
+    value: squash(stat.querySelector('.rp-stat-value')?.textContent),
+    sub: squash(stat.querySelector('.rp-stat-sub')?.textContent),
+  }));
+  if (!cards.length) return '';
+  const card = (c) =>
+    c
+      ? `<td width="48%" valign="top" bgcolor="#faf9f6" style="width:48%;background-color:#faf9f6;border:1px solid ${STORY_LINE};border-radius:8px;padding:10px 12px;">` +
+        `<span style="font-size:12.5px;color:#555555;">${escapeHtml(c.label)}</span><br>` +
+        `<strong style="font-size:26px;line-height:1.3;">${escapeHtml(c.value)}</strong>` +
+        (c.sub ? `<br><span style="font-size:12px;color:${STORY_SUB};">${escapeHtml(c.sub)}</span>` : '') +
+        '</td>'
+      : '<td width="48%" style="width:48%;">&nbsp;</td>';
+  const rows = [];
+  for (let i = 0; i < cards.length; i += 2) {
+    rows.push(
+      `<tr>${card(cards[i])}<td width="4%" style="width:4%;font-size:1px;line-height:1px;">&nbsp;</td>${card(cards[i + 1])}</tr>`
+    );
+    if (i + 2 < cards.length) {
+      rows.push('<tr><td colspan="3" height="10" style="height:10px;font-size:1px;line-height:1px;">&nbsp;</td></tr>');
+    }
+  }
+  // Separate borders, so each card keeps its own rounded box.
+  return `${chartTable({ style: 'border-collapse:separate;margin:14px 0 18px;', padding: 6 })}\n${rows.join('\n')}\n</table>`;
+}
+
+// The page's horizontal bars (topics, targets), read back from its own rows.
+function barsHtml(node) {
+  const rows = [...node.querySelectorAll('.rp-bar-row')].map((row) => ({
+    label: squash(row.querySelector('.rp-bar-label')?.textContent),
+    value: Number(squash(row.querySelector('.rp-bar-value')?.textContent)) || 0,
+  }));
+  return rows.length ? barRowsHtml(rows) : '';
+}
+
+// One 100% share bar: a cell per part, with the share written inside the parts
+// wide enough to hold it, and the full key underneath.
+function stackHtml(wrap) {
+  const segs = [...wrap.querySelectorAll('.rp-seg')];
+  const items = [...wrap.querySelectorAll('.rp-legend-item')];
+  if (!segs.length) return '';
+  // The page sizes each part by its count (flex-grow), so the shares are the
+  // counts over their total.
+  const counts = segs.map((seg) => Number(seg.style.flexGrow) || 0);
+  const total = counts.reduce((sum, c) => sum + c, 0) || 1;
+  const cells = segs
+    .map((seg, i) => {
+      const percent = (counts[i] / total) * 100;
+      // Below about a tenth of the bar there is no room for the figure, and it
+      // is in the key below in any case.
+      return barPiece(percent, seriesColor(seg), percent >= 9 ? `${percent.toFixed(1)}%` : '', 20);
+    })
+    .join('');
+  const key = legendHtml(
+    segs.map((seg, i) => ({ color: seriesColor(seg), label: items[i] ? legendText(items[i]) : '' }))
+  );
+  return `${barTable('margin:6px 0 8px;')}<tr>${cells}</tr></table>` + (key ? `\n${key}` : '');
+}
+
+// The months of one column chart, read back from the page: each column's title
+// is "January 2026: 121", and a month the report's dates touch is selected.
+function monthColumns(chart) {
+  return [...chart.querySelectorAll('.rp-col')].map((col) => {
+    const m = String(col.title || '').match(/^(.*): (\d+)$/);
+    return {
+      label: m ? m[1] : squash(col.title),
+      value: m ? Number(m[2]) : 0,
+      selected: col.classList.contains('is-selected'),
+    };
+  });
+}
+
+// The page draws the months twice side by side — all fact-checks, then the
+// AI-related ones. In the story they become one bar a month, split into the AI
+// part and the rest: the same two numbers in half the space. Returns '' if the
+// two charts cannot be paired up, and then each is drawn on its own.
+function monthChartHtml(twoCol) {
+  const charts = [...twoCol.querySelectorAll('.rp-colchart')];
+  if (charts.length !== 2) return '';
+  const all = monthColumns(charts[0]);
+  const ai = monthColumns(charts[1]);
+  if (!all.length || all.length !== ai.length) return '';
+  if (all.some((m, i) => m.label !== ai[i].label)) return '';
+  const rows = all.map((m, i) => {
+    const aiCount = Math.max(0, Math.min(m.value, ai[i].value));
+    return {
+      label: m.label,
+      value: m.value,
+      strong: m.selected,
+      pieces: [
+        { value: aiCount, color: STORY_COLORS[1] },
+        { value: m.value - aiCount, color: STORY_COLORS[0] },
+      ],
+      text: aiCount ? `${m.value} · ${aiCount} AI` : String(m.value),
+    };
+  });
+  return (
+    legendHtml([
+      { color: STORY_COLORS[1], label: 'AI-related fact-checks' },
+      { color: STORY_COLORS[0], label: 'Fact-checks without AI' },
+    ]) +
+    '\n' +
+    barRowsHtml(rows, '27%')
+  );
+}
+
+// Every date the report covers, in order — the timeline's x axis. The page's
+// own dots only know where they sit as a percentage, so the dates come from
+// the reply behind the report.
+function reportDates() {
+  const meta = (currentReport && currentReport.meta) || {};
+  const daily = (currentReport && currentReport.daily) || [];
+  if (daily.length) return daily.map((d) => String(d.date).slice(0, 10));
+  if (isIsoDate(meta.from_date) && isIsoDate(meta.to_date)) {
+    return datesBetween(meta.from_date, meta.to_date);
+  }
+  return [];
+}
+
+// How many days share one square of the timeline strip: one for a month,
+// more for a long range, which has more days than the strip has room for.
+const daysPerCell = (dates) => (dates.length > 1 ? Math.ceil(dates.length / TIMELINE_CELLS) : 1);
+
+// The line under the timeline's title. The page's own line talks about dots
+// and hovering over them, which means nothing in a published story, so the
+// story says what its squares are instead. Empty when there are no dates and
+// the timeline stays a list.
+function timelineSubtitle() {
+  const dates = reportDates();
+  if (dates.length < 2) return '';
+  const per = daysPerCell(dates);
+  return (
+    `Each square is ${per > 1 ? `${per} days` : 'one day'}, from ${longDate(dates[0])} to ` +
+    `${longDate(dates[dates.length - 1])}. The darker it is, the more fact-checks were published.`
+  );
+}
+
+// The dot timeline as one strip of squares per theme: a square per day (or per
+// group of days), darker the more fact-checks fell in it, pale where there
+// were none. Returns '' when the dates are unknown, and then the timeline
+// stays the list of dates it used to be.
+function timelineHtml(wrap) {
+  const rows = [...wrap.querySelectorAll('.rp-tl-row:not(.rp-tl-axis)')];
+  const dates = reportDates();
+  if (!rows.length || dates.length < 2) return '';
+  const per = daysPerCell(dates);
+  const cols = Math.ceil(dates.length / per);
+  const span = dates.length - 1;
+
+  const strips = rows
+    .map((row) => {
+      const name = squash(row.querySelector('.rp-tl-label span')?.textContent);
+      const count = squash(row.querySelector('.rp-tl-label small')?.textContent);
+      // The page placed each dot at a percentage of the whole range, so the
+      // percentage says which day — and which square — it belongs to.
+      const counts = new Array(cols).fill(0);
+      row.querySelectorAll('.rp-dot').forEach((dot) => {
+        const day = Math.round(((parseFloat(dot.style.left) || 0) / 100) * span);
+        counts[Math.min(cols - 1, Math.max(0, Math.floor(day / per)))] += 1;
+      });
+      // Neighbouring squares of the same shade become one cell spanning them
+      // all. A quiet stretch of a month is then one cell instead of twenty,
+      // which keeps the story's HTML small enough for the CMS to hold.
+      const cells = runs(counts)
+        .map(({ value: n, from: i, length }) => {
+          const shade = STORY_SHADES[Math.min(3, n)];
+          const start = dates[i * per];
+          const end = dates[Math.min(span, (i + length) * per - 1)];
+          const when = end === start ? shortDate(start) : `${shortDate(start)}–${shortDate(end)}`;
+          const title = n ? ` title="${escapeHtml(`${when}: ${n}`)}"` : '';
+          const w = cellWidth((length / cols) * 100);
+          return (
+            `<td colspan="${length}" width="${w}" height="13" bgcolor="${shade}"${title}` +
+            ` style="width:${w};height:13px;background-color:${shade};">&nbsp;</td>`
+          );
+        })
+        .join('');
+      return (
+        '<tr>' +
+        `<td width="26%" align="right" valign="middle" style="width:26%;padding:2px 8px 2px 0;font-size:12.5px;line-height:1.3;">` +
+        `${escapeHtml(name)}${count ? `<br><span style="font-size:11px;color:#777777;">${escapeHtml(count)}</span>` : ''}</td>` +
+        `<td valign="middle" style="padding:2px 0;">${barTable('', 1)}<tr>${cells}</tr></table></td>` +
+        '</tr>'
+      );
+    })
+    .join('\n');
+
+  // The first and last date, under the strips and lined up with them.
+  const axis =
+    '<tr>' +
+    '<td width="26%" style="width:26%;">&nbsp;</td>' +
+    `<td>${chartTable()}<tr>` +
+    `<td style="font-size:11px;color:#777777;">${escapeHtml(longDate(dates[0]))}</td>` +
+    `<td align="right" style="font-size:11px;color:#777777;">${escapeHtml(longDate(dates[span]))}</td>` +
+    '</tr></table></td>' +
+    '</tr>';
+
+  return `${chartTable({ style: 'margin:6px 0 10px;' })}\n${strips}\n${axis}\n</table>`;
+}
+
+// A table stays a table: its own lines, a shaded header row and the old
+// border/cellpadding attributes, so it still reads as a table with no CSS.
+function dataTableHtml(node) {
+  const headers = [...node.querySelectorAll('thead th')].map((th) => escapeHtml(squash(th.textContent)));
+  const rows = [...node.querySelectorAll('tbody tr')].map((tr) =>
+    [...tr.children].map((td) => unwrap(inlineHtml(td)))
+  );
+  if (!rows.length) return '';
+  const head = headers.length
+    ? `<thead>\n<tr>${headers
+        .map(
+          (h) =>
+            `<th align="left" bgcolor="#f4f2ec" style="background-color:#f4f2ec;border:1px solid ${STORY_LINE};">${h}</th>`
+        )
+        .join('')}</tr>\n</thead>`
+    : '';
+  const body = rows
+    .map(
+      (cells) =>
+        `<tr>${cells
+          .map(
+            (c, i) =>
+              // The first column of both tables is the date, which reads badly
+              // when it is split over two lines.
+              `<td valign="top" style="border:1px solid ${STORY_LINE};${
+                i === 0 ? 'white-space:nowrap;' : ''
+              }">${c || '&nbsp;'}</td>`
+          )
+          .join('')}</tr>`
+    )
+    .join('\n');
+  // The size, spacing and lines of every cell come from the table: its style
+  // for what cells inherit (the type), its cellpadding and border attributes
+  // for what they do not. A cell then only carries its own border, which keeps
+  // a long appendix from doubling the size of the story.
+  return `${chartTable({
+    style: 'margin:8px 0 12px;font-size:13px;line-height:1.45;',
+    padding: 6,
+    border: 1,
+  })}\n${head}\n<tbody>\n${body}\n</tbody>\n</table>`;
+}
+
+// A chart, the key highlights or the data notes, in a bordered card like the
+// page's. `inner` is the story HTML of everything inside it.
+const cardHtml = (inner) =>
+  `<div style="border:1px solid ${STORY_LINE};border-radius:10px;padding:14px 16px;margin:16px 0;">\n${inner}\n</div>`;
+
 // Walks the report's elements in order and writes each one as story HTML.
 function blocksHtml(node, out) {
   for (const child of node.children) {
@@ -648,49 +1039,50 @@ function blocksHtml(node, out) {
     } else if (child.matches('h3, h4, h5, h6')) {
       out.push(`<p><strong>${escapeHtml(squash(child.textContent))}</strong></p>`);
     } else if (child.matches('.rp-sub, .rp-note')) {
-      const html = inlineHtml(child);
+      // The timeline's line is the one piece of text the story rewrites: the
+      // page's talks about hovering over dots, the story draws squares.
+      const timeline = child.matches('.rp-sub') && child.parentElement.querySelector('.rp-timeline');
+      const html = (timeline && escapeHtml(timelineSubtitle())) || inlineHtml(child);
       if (html) out.push(`<p><em>${html}</em></p>`);
     } else if (child.matches('p')) {
       const html = inlineHtml(child);
       if (html) out.push(`<p>${html}</p>`);
+    } else if (child.matches('.rp-chart, .rp-box, .rp-notes')) {
+      // A card, with everything inside it drawn the same way.
+      const inner = blocksHtml(child, []).filter(Boolean).join('\n');
+      if (inner) out.push(cardHtml(inner));
     } else if (child.matches('.rp-stats')) {
-      // The four stat cards: "Fact-checks published: 121 — +36% vs December (89)".
-      out.push(
-        ulHtml(
-          [...child.querySelectorAll('.rp-stat')].map((stat) => {
-            const label = squash(stat.querySelector('.rp-stat-label')?.textContent);
-            const value = squash(stat.querySelector('.rp-stat-value')?.textContent);
-            const sub = squash(stat.querySelector('.rp-stat-sub')?.textContent);
-            return `<strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}${sub ? ` — ${escapeHtml(sub)}` : ''}`;
-          })
-        )
-      );
+      out.push(statsHtml(child));
     } else if (child.matches('.rp-bars')) {
-      out.push(
-        ulHtml(
-          [...child.querySelectorAll('.rp-bar-row')].map((row) =>
-            escapeHtml(
-              `${squash(row.querySelector('.rp-bar-label')?.textContent)}: ${squash(row.querySelector('.rp-bar-value')?.textContent)}`
-            )
-          )
-        )
-      );
+      out.push(barsHtml(child));
     } else if (child.matches('.rp-stack-wrap')) {
-      out.push(ulHtml([...child.querySelectorAll('.rp-legend-item')].map(legendText)));
+      // If the bar cannot be read back, its key still carries every figure.
+      out.push(stackHtml(child) || ulHtml([...child.querySelectorAll('.rp-legend-item')].map(legendText)));
+    } else if (child.matches('.rp-two-col')) {
+      // The two month charts, as one bar a month.
+      const merged = monthChartHtml(child);
+      if (merged) out.push(merged);
+      else blocksHtml(child, out);
     } else if (child.matches('.rp-colchart')) {
-      // A monthly column chart: its title, then "January 2026: 121" per month.
+      // One month chart on its own, when the pair above could not be merged.
       const title = squash(child.querySelector('h4')?.textContent);
       if (title) out.push(`<p><strong>${escapeHtml(title)}</strong></p>`);
-      out.push(ulHtml([...child.querySelectorAll('.rp-col')].map((col) => escapeHtml(col.title))));
+      out.push(
+        barRowsHtml(monthColumns(child).map((m) => ({ label: m.label, value: m.value, strong: m.selected })), '27%')
+      );
     } else if (child.matches('.rp-timeline')) {
-      out.push(ulHtml([...child.querySelectorAll('.rp-tl-row:not(.rp-tl-axis)')].map(timelineRowText)));
+      out.push(
+        timelineHtml(child) ||
+          ulHtml([...child.querySelectorAll('.rp-tl-row:not(.rp-tl-axis)')].map(timelineRowText))
+      );
     } else if (child.matches('table')) {
       out.push(
-        ulHtml(
-          [...child.querySelectorAll('tbody tr')].map((tr) =>
-            [...tr.children].map((td) => unwrap(inlineHtml(td))).filter(Boolean).join(' · ')
+        dataTableHtml(child) ||
+          ulHtml(
+            [...child.querySelectorAll('tbody tr')].map((tr) =>
+              [...tr.children].map((td) => unwrap(inlineHtml(td))).filter(Boolean).join(' · ')
+            )
           )
-        )
       );
     } else if (child.matches('ul, ol')) {
       out.push(
