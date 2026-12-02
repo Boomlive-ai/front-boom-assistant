@@ -651,102 +651,94 @@ function timelineRowText(row) {
   return escapeHtml(`${name}${count ? ` (${count})` : ''}${dates ? `: ${dates}` : ''}`);
 }
 
-// ---------- charts as table cells ----------
-// The website prints the story's HTML with its own stylesheet, not this app's,
-// so a chart here has to carry its own look. Each one is a plain <table> whose
-// coloured cells are the bars.
+// ---------- charts, drawn with coloured spans ----------
+// The website prints the story's HTML with its own stylesheet and none of this
+// app's CSS, so a chart has to carry its own look — and it has to survive what
+// boomlive.in does to article content:
 //
-// A cell says its width, height and colour with the **old HTML attributes**
-// (width, height, bgcolor, align, valign), not with an inline style: they say
-// the same thing in half the characters, and one story holds hundreds of these
-// cells — a monthly report has to fit in the CMS's story column, which is what
-// MAX_STORY_BYTES is about. Styles are kept for what no attribute can say: the
-// cards' borders, the type, and the padding. A published story showed the CMS
-// stores this HTML exactly as it is sent, so nothing has to be said twice.
+//   .details-content-story table      { display:block; overflow-x:scroll }
+//   .details-content-story table td   { border:1px solid #000; padding:5px }
+//   .details-content-story div, p     { margin-bottom:15px !important }
+//
+// The first rule stops a <table> being a table at all, so percentage cell
+// widths mean nothing and every bar collapsed into a little scrolling box with
+// a black border — which is exactly what the first published report looked
+// like. A <div> is no better: the margin is !important, so every piece of
+// every chart would carry a 15px gap under it, and a <div> inside a <p> is
+// lifted out of it by the browser.
+//
+// Nothing in that stylesheet touches a <span>, and a <span> is safe inside a
+// <p>, so every chart here is built from spans with inline styles: a span with
+// `display:flex` is a row, and a span with a width and a background is a bar.
+// Inline styles beat the site's own rules, and nothing a chart draws is a
+// table any more. Only real data tables stay <table>, where the site's table
+// styling — lines, padding, scrolling when it is too wide — is what is wanted.
+//
 // Every bar also carries its number as text beside it, so even a story
 // stripped back to plain text keeps all the figures. The colours are the
-// page's own series colours (report.css .rp-c0 … .rp-cother), so the published
-// story and the page look the same.
+// page's own series colours (report.css .rp-c0 … .rp-cother).
 
 const STORY_COLORS = ['#2f7ed8', '#e8693a', '#159570', '#d99400'];
 const STORY_OTHER = '#a8a69e';
-const STORY_LINE = '#dddddd';
-const STORY_SUB = '#666666';
+const STORY_LINE = '#ddd';
+// The empty part of a bar's track.
+const STORY_TRACK = '#f1efe9';
 // The timeline's squares: none, one, two, three or more fact-checks.
 const STORY_SHADES = ['#f1efe9', '#9cc1ea', '#5e9bda', '#2f7ed8'];
 // How many squares one timeline strip holds; a longer range groups days.
 const TIMELINE_CELLS = 46;
 
-// 62.4 → "62.40%". Clamped, and never quite zero, so one fact-check out of a
+// 62.37 → "62.4%". Clamped, and never quite zero, so one fact-check out of a
 // hundred is still a thin visible sliver instead of nothing at all.
-const cellWidth = (percent) => `${Math.min(100, Math.max(0.4, Number(percent) || 0)).toFixed(1)}%`;
+const barWidth = (percent) => `${Math.min(100, Math.max(0.4, Number(percent) || 0)).toFixed(1)}%`;
 
-// The <table> tag a chart starts with. `spacing` of 1 leaves a hairline gap
-// between cells (the timeline's squares); `padding` and `border` are the old
-// attributes, which keep a table readable even if every style is dropped.
-const chartTable = ({ style = '', spacing = 0, padding = 0, border = 0 } = {}) =>
-  `<table width="100%"${border ? ` border="${border}"` : ''} cellpadding="${padding}"` +
-  ` cellspacing="${spacing}"${style ? ` style="${style}"` : ''}>`;
+// One span. Everything a chart draws is one of these: `style` gives it its
+// shape and colour, and anything already HTML goes inside it.
+const box = (style, inside = '') => `<span style="${style}">${inside}</span>`;
 
-// The table a bar or a strip of squares sits in: its cells hold nothing but a
-// &nbsp;, shrunk to 1px here so no cell is taller than the bar itself.
-const barTable = (style = '', spacing = 0) => chartTable({ style: `font-size:1px;${style}`, spacing });
+// One coloured piece of a bar. It needs nothing but its width and its colour:
+// the row it sits in stretches it to the bar's height, and a figure written
+// inside it (a share, on a piece wide enough to hold it) takes its size and
+// its white colour from the row too.
+const piece = (percent, color, text = '') =>
+  box(`width:${barWidth(percent)};background:${color}`, text ? escapeHtml(text) : '');
 
-// One coloured piece of a bar. With no text it holds a &nbsp; (barTable()
-// shrinks it), so the cell can never collapse to nothing if the CMS drops the
-// height; with text — a share, on a piece wide enough to hold it — the figure
-// is written inside the piece in white.
-// `height` of 0 leaves the height out: the tallest cell already sets the row's
-// height, so only the first piece of a bar has to say it.
-function barPiece(percent, color, text = '', height = 15) {
-  const cell =
-    `<td width="${cellWidth(percent)}"` + (height ? ` height="${height}"` : '') + ` bgcolor="${color}"`;
-  // A figure inside a piece is the one thing the attributes cannot do: it has
-  // to be small and white to sit on the colour.
-  return text
-    ? `${cell} align="center" style="font-size:11px;line-height:${height}px;color:#fff;">${escapeHtml(text)}</td>`
-    : `${cell}>&nbsp;</td>`;
-}
+// A bar's track: the pale strip behind it, so every bar is read against the
+// same full width. `flex:1` gives it whatever the label and the number leave.
+const track = (height, inside) =>
+  box(`flex:1;display:flex;height:${height}px;background:${STORY_TRACK}`, inside);
 
-// The empty rest of a bar's track, so every bar is measured on the same scale.
-const barRest = (percent) => (percent > 0.3 ? `<td width="${cellWidth(percent)}">&nbsp;</td>` : '');
+// One row of a chart: a label on the left, then whatever fills the rest.
+const chartRow = (inside) => box('display:flex;align-items:center;margin:3px 0', inside);
 
 // Horizontal bars, one row each: the label, the bar, then the number.
 // A row is {label, value, pieces, text, strong}. `value` is the length of the
 // bar, measured against the longest one; `pieces` ([{value, color}]) splits it
 // into parts (the month chart's AI share), and without it the whole bar is one
 // colour. `strong` prints the label in bold (a month the report covers).
+// text-align comes from the chart around the rows, so the labels line up on
+// the right without every one of them having to say so.
 function barRowsHtml(rows, labelWidth = '32%') {
   const max = Math.max(1, ...rows.map((r) => Number(r.value) || 0));
   const body = rows
     .map((r) => {
-      const pieces = (r.pieces && r.pieces.length
+      const parts = (r.pieces && r.pieces.length
         ? r.pieces
         : [{ value: r.value, color: STORY_COLORS[0] }]
       ).filter((p) => (Number(p.value) || 0) > 0);
-      let used = 0;
-      const cells = pieces
-        .map((p, i) => {
-          const percent = Math.min(100, Math.max(0.4, ((Number(p.value) || 0) / max) * 100));
-          used += percent;
-          return barPiece(percent, p.color, '', i === 0 ? 15 : 0);
-        })
-        .join('');
+      const bars = parts.map((p) => piece(((Number(p.value) || 0) / max) * 100, p.color)).join('');
       const label = escapeHtml(r.label);
-      const value = escapeHtml(r.text == null ? String(r.value ?? '') : r.text);
-      return (
-        '<tr>' +
-        `<td width="${labelWidth}" align="right" valign="middle">${r.strong ? `<strong>${label}</strong>` : label}</td>` +
-        `<td valign="middle">${barTable()}<tr>${cells}${barRest(100 - used)}</tr></table></td>` +
-        `<td width="1%" align="right" valign="middle" nowrap>${value}</td>` +
-        '</tr>'
+      return chartRow(
+        box(`width:${labelWidth};padding-right:8px`, r.strong ? `<strong>${label}</strong>` : label) +
+          track(15, bars) +
+          box(
+            'padding-left:8px;white-space:nowrap',
+            escapeHtml(r.text == null ? String(r.value ?? '') : r.text)
+          )
       );
     })
     .join('\n');
-  return `${chartTable({
-    style: 'font-size:13px;line-height:1.3;margin:6px 0 10px;',
-    padding: 4,
-  })}\n${body}\n</table>`;
+  return box('display:block;font-size:13px;text-align:right;margin:6px 0 10px', `\n${body}\n`);
 }
 
 // The key under a chart: a coloured chip and its name, one to a line, so a
@@ -755,24 +747,18 @@ function barRowsHtml(rows, labelWidth = '32%') {
 function legendHtml(items) {
   const rows = items
     .filter((i) => i.label)
-    .map(
-      (i) =>
-        '<tr>' +
-        `<td width="14" height="12" bgcolor="${i.color}">&nbsp;</td>` +
-        '<td width="8">&nbsp;</td>' +
-        `<td>${i.label}</td>`  +
-        '</tr>'
+    .map((i) =>
+      box(
+        'display:block',
+        box(`display:inline-block;width:14px;height:12px;background:${i.color}`) + ` ${i.label}`
+      )
     )
     .join('\n');
-  // The chips hold a &nbsp; and nothing else, and a line of 13px type is a
-  // tidy height for a 14px chip, so this table keeps the ordinary type.
-  return rows
-    ? `${chartTable({ style: 'font-size:13px;line-height:1.4;margin:4px 0 8px;' })}\n${rows}\n</table>`
-    : '';
+  return rows ? box('display:block;font-size:13px;line-height:1.6;margin:4px 0 8px', `\n${rows}\n`) : '';
 }
 
-// [0,0,1,1,1,0] → three runs: {value, from, length} each. Neighbouring cells
-// holding the same number are drawn as one cell that spans them.
+// [0,0,1,1,1,0] → three runs: {value, from, length} each. Neighbouring squares
+// holding the same number are drawn as one wider square.
 function runs(values) {
   const out = [];
   values.forEach((value, i) => {
@@ -791,7 +777,8 @@ function seriesColor(node) {
   return STORY_OTHER;
 }
 
-// The four numbers at the top of the report, as a two-by-two box of cards.
+// The four numbers at the top of the report, as a row of cards that wraps into
+// two and two.
 function statsHtml(node) {
   const cards = [...node.querySelectorAll('.rp-stat')].map((stat) => ({
     label: squash(stat.querySelector('.rp-stat-label')?.textContent),
@@ -800,23 +787,16 @@ function statsHtml(node) {
   }));
   if (!cards.length) return '';
   const card = (c) =>
-    c
-      ? `<td width="48%" valign="top" bgcolor="#faf9f6" style="border:1px solid ${STORY_LINE};border-radius:8px;padding:10px 12px;">` +
-        `<span style="font-size:12.5px;color:#555555;">${escapeHtml(c.label)}</span><br>` +
-        `<strong style="font-size:26px;line-height:1.3;">${escapeHtml(c.value)}</strong>` +
-        (c.sub ? `<br><span style="font-size:12px;color:${STORY_SUB};">${escapeHtml(c.sub)}</span>` : '') +
-        '</td>'
-      : '<td width="48%">&nbsp;</td>';
-  const rows = [];
-  for (let i = 0; i < cards.length; i += 2) {
-    rows.push(
-      `<tr>${card(cards[i])}<td width="4%" style="font-size:1px;">&nbsp;</td>${card(cards[i + 1])}</tr>`
+    box(
+      `flex:1 1 44%;border:1px solid ${STORY_LINE};border-radius:8px;padding:10px 12px;background:#faf9f6`,
+      box('font-size:12.5px;color:#555', escapeHtml(c.label)) +
+        `<br><strong style="font-size:26px">${escapeHtml(c.value)}</strong>` +
+        (c.sub ? `<br>${box('font-size:12px;color:#666', escapeHtml(c.sub))}` : '')
     );
-    if (i + 2 < cards.length) {
-      rows.push('<tr><td colspan="3" height="10" style="font-size:1px;">&nbsp;</td></tr>');
-    }
-  }
-  return `${chartTable({ style: 'margin:14px 0 18px;', padding: 6 })}\n${rows.join('\n')}\n</table>`;
+  return box(
+    'display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 18px',
+    `\n${cards.map(card).join('\n')}\n`
+  );
 }
 
 // The page's horizontal bars (topics, targets), read back from its own rows.
@@ -828,8 +808,9 @@ function barsHtml(node) {
   return rows.length ? barRowsHtml(rows) : '';
 }
 
-// One 100% share bar: a cell per part, with the share written inside the parts
-// wide enough to hold it, and the full key underneath.
+// One 100% share bar: a piece per part, with the share written inside the
+// parts wide enough to hold it, and the full key underneath. The white type
+// for those figures is set once, on the bar.
 function stackHtml(wrap) {
   const segs = [...wrap.querySelectorAll('.rp-seg')];
   const items = [...wrap.querySelectorAll('.rp-legend-item')];
@@ -838,18 +819,22 @@ function stackHtml(wrap) {
   // counts over their total.
   const counts = segs.map((seg) => Number(seg.style.flexGrow) || 0);
   const total = counts.reduce((sum, c) => sum + c, 0) || 1;
-  const cells = segs
+  const parts = segs
     .map((seg, i) => {
       const percent = (counts[i] / total) * 100;
       // Below about a tenth of the bar there is no room for the figure, and it
       // is in the key below in any case.
-      return barPiece(percent, seriesColor(seg), percent >= 9 ? `${percent.toFixed(1)}%` : '', 20);
+      return piece(percent, seriesColor(seg), percent >= 9 ? `${percent.toFixed(1)}%` : '');
     })
     .join('');
   const key = legendHtml(
     segs.map((seg, i) => ({ color: seriesColor(seg), label: items[i] ? legendText(items[i]) : '' }))
   );
-  return `${barTable('margin:6px 0 8px;')}<tr>${cells}</tr></table>` + (key ? `\n${key}` : '');
+  const bar = box(
+    'display:flex;height:20px;margin:6px 0 8px;font-size:11px;line-height:20px;color:#fff;text-align:center',
+    parts
+  );
+  return bar + (key ? `\n${key}` : '');
 }
 
 // The months of one column chart, read back from the page: each column's title
@@ -912,8 +897,8 @@ function reportDates() {
   return [];
 }
 
-// How many days share one square of the timeline strip: one for a month,
-// more for a long range, which has more days than the strip has room for.
+// How many days share one square of the timeline strip: one for a month, more
+// for a long range, which has more days than the strip has room for.
 const daysPerCell = (dates) => (dates.length > 1 ? Math.ceil(dates.length / TIMELINE_CELLS) : 1);
 
 // The line under the timeline's title. The page's own line talks about dots
@@ -953,48 +938,47 @@ function timelineHtml(wrap) {
         const day = Math.round(((parseFloat(dot.style.left) || 0) / 100) * span);
         counts[Math.min(cols - 1, Math.max(0, Math.floor(day / per)))] += 1;
       });
-      // Neighbouring squares of the same shade become one cell spanning them
-      // all. A quiet stretch of a month is then one cell instead of twenty,
-      // which keeps the story's HTML small enough for the CMS to hold.
-      const cells = runs(counts)
+      // Neighbouring squares of the same shade become one wider square, which
+      // is what keeps a quiet month, or a year of them, small.
+      const squares = runs(counts)
         .map(({ value: n, from: i, length }) => {
-          const shade = STORY_SHADES[Math.min(3, n)];
           const start = dates[i * per];
           const end = dates[Math.min(span, (i + length) * per - 1)];
           const when = end === start ? shortDate(start) : `${shortDate(start)}–${shortDate(end)}`;
           const title = n ? ` title="${escapeHtml(`${when}: ${n}`)}"` : '';
-          const w = cellWidth((length / cols) * 100);
-          return `<td colspan="${length}" width="${w}" height="13" bgcolor="${shade}"${title}>&nbsp;</td>`;
+          return `<span${title} style="flex:${length};background:${STORY_SHADES[Math.min(3, n)]}"></span>`;
         })
         .join('');
-      return (
-        '<tr>' +
-        `<td width="26%" align="right" valign="middle">` +
-        `${escapeHtml(name)}${count ? `<br><span style="font-size:11px;color:#777;">${escapeHtml(count)}</span>` : ''}</td>` +
-        `<td valign="middle">${barTable('', 1)}<tr>${cells}</tr></table></td>` +
-        '</tr>'
+      return chartRow(
+        box(
+          'width:26%;padding-right:8px',
+          escapeHtml(name) + (count ? `<br>${box('font-size:11px;color:#777', escapeHtml(count))}` : '')
+        ) + box('flex:1;display:flex;gap:1px;height:13px', squares)
       );
     })
     .join('\n');
 
   // The first and last date, under the strips and lined up with them.
-  const axis =
-    '<tr>' +
-    '<td width="26%">&nbsp;</td>' +
-    `<td>${chartTable({ style: 'font-size:11px;color:#777;' })}<tr>` +
-    `<td>${escapeHtml(longDate(dates[0]))}</td>` +
-    `<td align="right">${escapeHtml(longDate(dates[span]))}</td>` +
-    '</tr></table></td>' +
-    '</tr>';
+  const axis = box(
+    'display:flex;font-size:11px;color:#777',
+    box('width:26%;padding-right:8px') +
+      box(
+        'flex:1;display:flex;justify-content:space-between',
+        `<span>${escapeHtml(longDate(dates[0]))}</span><span>${escapeHtml(longDate(dates[span]))}</span>`
+      )
+  );
 
-  return `${chartTable({
-    style: 'font-size:12.5px;line-height:1.3;margin:6px 0 10px;',
-    padding: 3,
-  })}\n${strips}\n${axis}\n</table>`;
+  return box(
+    'display:block;font-size:12.5px;text-align:right;margin:6px 0 10px',
+    `\n${strips}\n${axis}\n`
+  );
 }
 
-// A table stays a table: its own lines, a shaded header row and the old
-// border/cellpadding attributes, so it still reads as a table with no CSS.
+// A table stays a table: the one place the website's own table styling — its
+// lines, its padding, and the sideways scroll when a table is too wide for the
+// column — is exactly what a list of fact-checks wants. So the cells say
+// almost nothing: `border` and `cellpadding` on the table draw the lines
+// wherever that stylesheet is not there, such as in the CMS's own editor.
 function dataTableHtml(node) {
   const headers = [...node.querySelectorAll('thead th')].map((th) => escapeHtml(squash(th.textContent)));
   const rows = [...node.querySelectorAll('tbody tr')].map((tr) =>
@@ -1002,43 +986,28 @@ function dataTableHtml(node) {
   );
   if (!rows.length) return '';
   const head = headers.length
-    ? `<thead>\n<tr>${headers
-        .map(
-          (h) =>
-            `<th align="left" bgcolor="#f4f2ec" style="background-color:#f4f2ec;border:1px solid ${STORY_LINE};">${h}</th>`
-        )
-        .join('')}</tr>\n</thead>`
+    ? `<thead>\n<tr>${headers.map((h) => `<th align="left">${h}</th>`).join('')}</tr>\n</thead>`
     : '';
   const body = rows
     .map(
       (cells) =>
         `<tr>${cells
-          .map(
-            (c, i) =>
-              // The first column of both tables is the date, which reads badly
-              // when it is split over two lines.
-              `<td valign="top" style="border:1px solid ${STORY_LINE};${
-                i === 0 ? 'white-space:nowrap;' : ''
-              }">${c || '&nbsp;'}</td>`
-          )
+          // The first column of both tables is the date, which reads badly
+          // when it is split over two lines.
+          .map((c, i) => `<td valign="top"${i === 0 ? ' nowrap' : ''}>${c || '&nbsp;'}</td>`)
           .join('')}</tr>`
     )
     .join('\n');
-  // The size, spacing and lines of every cell come from the table: its style
-  // for what cells inherit (the type), its cellpadding and border attributes
-  // for what they do not. A cell then only carries its own border, which keeps
-  // a long appendix from doubling the size of the story.
-  return `${chartTable({
-    style: 'border-collapse:collapse;margin:8px 0 12px;font-size:13px;line-height:1.45;',
-    padding: 6,
-    border: 1,
-  })}\n${head}\n<tbody>\n${body}\n</tbody>\n</table>`;
+  return (
+    '<table width="100%" border="1" cellpadding="6" cellspacing="0"' +
+    ` style="border-collapse:collapse;font-size:13px">\n${head}\n<tbody>\n${body}\n</tbody>\n</table>`
+  );
 }
 
 // A chart, the key highlights or the data notes, in a bordered card like the
-// page's. `inner` is the story HTML of everything inside it.
+// page's. A span again, not a div: see the top of this section.
 const cardHtml = (inner) =>
-  `<div style="border:1px solid ${STORY_LINE};border-radius:10px;padding:14px 16px;margin:16px 0;">\n${inner}\n</div>`;
+  box(`display:block;border:1px solid ${STORY_LINE};border-radius:10px;padding:14px 16px;margin:16px 0`, `\n${inner}\n`);
 
 // Walks the report's elements in order and writes each one as story HTML.
 // `opts` says which of the heavy parts to leave out, so a story that is too
