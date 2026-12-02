@@ -402,7 +402,9 @@ function notesBox(dataNotes, flags) {
 
 function appendix(factChecks) {
   if (!Array.isArray(factChecks) || !factChecks.length) return null;
-  return section(
+  // rp-appendix marks it for the story builder, which leaves it out first when
+  // a story is too big for the CMS (see reportStoryHtml).
+  const node = section(
     `Appendix: all ${factChecks.length} fact-checks`,
     el(
       'p',
@@ -420,6 +422,8 @@ function appendix(factChecks) {
       ])
     )
   );
+  node.classList.add('rp-appendix');
+  return node;
 }
 
 // ---------- render the whole report ----------
@@ -650,13 +654,19 @@ function timelineRowText(row) {
 // ---------- charts as table cells ----------
 // The website prints the story's HTML with its own stylesheet, not this app's,
 // so a chart here has to carry its own look. Each one is a plain <table> whose
-// coloured cells are the bars, and every cell says its size and colour twice:
-// once as the old HTML attributes (width, height, bgcolor, align, valign) and
-// once as an inline style, so a bar still shows if the CMS keeps only one of
-// the two. Every bar also carries its number as text, so even a story stripped
-// back to plain text keeps all the figures. The colours are the page's own
-// series colours (report.css .rp-c0 … .rp-cother), so the published story and
-// the page look the same.
+// coloured cells are the bars.
+//
+// A cell says its width, height and colour with the **old HTML attributes**
+// (width, height, bgcolor, align, valign), not with an inline style: they say
+// the same thing in half the characters, and one story holds hundreds of these
+// cells — a monthly report has to fit in the CMS's story column, which is what
+// MAX_STORY_BYTES is about. Styles are kept for what no attribute can say: the
+// cards' borders, the type, and the padding. A published story showed the CMS
+// stores this HTML exactly as it is sent, so nothing has to be said twice.
+// Every bar also carries its number as text beside it, so even a story
+// stripped back to plain text keeps all the figures. The colours are the
+// page's own series colours (report.css .rp-c0 … .rp-cother), so the published
+// story and the page look the same.
 
 const STORY_COLORS = ['#2f7ed8', '#e8693a', '#159570', '#d99400'];
 const STORY_OTHER = '#a8a69e';
@@ -669,39 +679,37 @@ const TIMELINE_CELLS = 46;
 
 // 62.4 → "62.40%". Clamped, and never quite zero, so one fact-check out of a
 // hundred is still a thin visible sliver instead of nothing at all.
-const cellWidth = (percent) => `${Math.min(100, Math.max(0.4, Number(percent) || 0)).toFixed(2)}%`;
+const cellWidth = (percent) => `${Math.min(100, Math.max(0.4, Number(percent) || 0)).toFixed(1)}%`;
 
 // The <table> tag a chart starts with. `spacing` of 1 leaves a hairline gap
 // between cells (the timeline's squares); `padding` and `border` are the old
 // attributes, which keep a table readable even if every style is dropped.
 const chartTable = ({ style = '', spacing = 0, padding = 0, border = 0 } = {}) =>
-  `<table width="100%" border="${border}" cellpadding="${padding}" cellspacing="${spacing}"` +
-  ` style="width:100%;${spacing ? '' : 'border-collapse:collapse;'}${style}">`;
+  `<table width="100%"${border ? ` border="${border}"` : ''} cellpadding="${padding}"` +
+  ` cellspacing="${spacing}"${style ? ` style="${style}"` : ''}>`;
 
 // The table a bar or a strip of squares sits in: its cells hold nothing but a
 // &nbsp;, shrunk to 1px here so no cell is taller than the bar itself.
-const barTable = (style = '', spacing = 0) =>
-  chartTable({ style: `font-size:1px;line-height:1px;${style}`, spacing });
+const barTable = (style = '', spacing = 0) => chartTable({ style: `font-size:1px;${style}`, spacing });
 
 // One coloured piece of a bar. With no text it holds a &nbsp; (barTable()
 // shrinks it), so the cell can never collapse to nothing if the CMS drops the
 // height; with text — a share, on a piece wide enough to hold it — the figure
 // is written inside the piece in white.
+// `height` of 0 leaves the height out: the tallest cell already sets the row's
+// height, so only the first piece of a bar has to say it.
 function barPiece(percent, color, text = '', height = 15) {
-  const w = cellWidth(percent);
-  const type = text ? `font-size:11px;line-height:${height}px;color:#ffffff;` : '';
-  return (
-    `<td width="${w}" height="${height}" bgcolor="${color}"${text ? ' align="center"' : ''}` +
-    ` style="width:${w};height:${height}px;background-color:${color};${type}">` +
-    `${text ? escapeHtml(text) : '&nbsp;'}</td>`
-  );
+  const cell =
+    `<td width="${cellWidth(percent)}"` + (height ? ` height="${height}"` : '') + ` bgcolor="${color}"`;
+  // A figure inside a piece is the one thing the attributes cannot do: it has
+  // to be small and white to sit on the colour.
+  return text
+    ? `${cell} align="center" style="font-size:11px;line-height:${height}px;color:#fff;">${escapeHtml(text)}</td>`
+    : `${cell}>&nbsp;</td>`;
 }
 
 // The empty rest of a bar's track, so every bar is measured on the same scale.
-const barRest = (percent) =>
-  percent > 0.3
-    ? `<td width="${cellWidth(percent)}" style="width:${cellWidth(percent)};">&nbsp;</td>`
-    : '';
+const barRest = (percent) => (percent > 0.3 ? `<td width="${cellWidth(percent)}">&nbsp;</td>` : '');
 
 // Horizontal bars, one row each: the label, the bar, then the number.
 // A row is {label, value, pieces, text, strong}. `value` is the length of the
@@ -718,25 +726,27 @@ function barRowsHtml(rows, labelWidth = '32%') {
       ).filter((p) => (Number(p.value) || 0) > 0);
       let used = 0;
       const cells = pieces
-        .map((p) => {
+        .map((p, i) => {
           const percent = Math.min(100, Math.max(0.4, ((Number(p.value) || 0) / max) * 100));
           used += percent;
-          return barPiece(percent, p.color);
+          return barPiece(percent, p.color, '', i === 0 ? 15 : 0);
         })
         .join('');
       const label = escapeHtml(r.label);
       const value = escapeHtml(r.text == null ? String(r.value ?? '') : r.text);
       return (
         '<tr>' +
-        `<td width="${labelWidth}" align="right" valign="middle" style="width:${labelWidth};padding:3px 8px 3px 0;font-size:13px;line-height:1.3;">` +
-        `${r.strong ? `<strong>${label}</strong>` : label}</td>` +
-        `<td valign="middle" style="padding:3px 0;">${barTable()}<tr>${cells}${barRest(100 - used)}</tr></table></td>` +
-        `<td width="1%" align="right" valign="middle" style="padding:3px 0 3px 8px;font-size:12px;color:#555555;white-space:nowrap;">${value}</td>` +
+        `<td width="${labelWidth}" align="right" valign="middle">${r.strong ? `<strong>${label}</strong>` : label}</td>` +
+        `<td valign="middle">${barTable()}<tr>${cells}${barRest(100 - used)}</tr></table></td>` +
+        `<td width="1%" align="right" valign="middle" nowrap>${value}</td>` +
         '</tr>'
       );
     })
     .join('\n');
-  return `${chartTable({ style: 'margin:6px 0 10px;' })}\n${body}\n</table>`;
+  return `${chartTable({
+    style: 'font-size:13px;line-height:1.3;margin:6px 0 10px;',
+    padding: 4,
+  })}\n${body}\n</table>`;
 }
 
 // The key under a chart: a coloured chip and its name, one to a line, so a
@@ -748,13 +758,17 @@ function legendHtml(items) {
     .map(
       (i) =>
         '<tr>' +
-        `<td width="14" height="12" bgcolor="${i.color}" style="width:14px;height:12px;background-color:${i.color};">&nbsp;</td>` +
-        '<td width="8" style="width:8px;">&nbsp;</td>' +
-        `<td style="padding:1px 0;font-size:13px;line-height:1.35;">${i.label}</td>` +
+        `<td width="14" height="12" bgcolor="${i.color}">&nbsp;</td>` +
+        '<td width="8">&nbsp;</td>' +
+        `<td>${i.label}</td>`  +
         '</tr>'
     )
     .join('\n');
-  return rows ? `${barTable('margin:4px 0 8px;')}\n${rows}\n</table>` : '';
+  // The chips hold a &nbsp; and nothing else, and a line of 13px type is a
+  // tidy height for a 14px chip, so this table keeps the ordinary type.
+  return rows
+    ? `${chartTable({ style: 'font-size:13px;line-height:1.4;margin:4px 0 8px;' })}\n${rows}\n</table>`
+    : '';
 }
 
 // [0,0,1,1,1,0] → three runs: {value, from, length} each. Neighbouring cells
@@ -787,23 +801,22 @@ function statsHtml(node) {
   if (!cards.length) return '';
   const card = (c) =>
     c
-      ? `<td width="48%" valign="top" bgcolor="#faf9f6" style="width:48%;background-color:#faf9f6;border:1px solid ${STORY_LINE};border-radius:8px;padding:10px 12px;">` +
+      ? `<td width="48%" valign="top" bgcolor="#faf9f6" style="border:1px solid ${STORY_LINE};border-radius:8px;padding:10px 12px;">` +
         `<span style="font-size:12.5px;color:#555555;">${escapeHtml(c.label)}</span><br>` +
         `<strong style="font-size:26px;line-height:1.3;">${escapeHtml(c.value)}</strong>` +
         (c.sub ? `<br><span style="font-size:12px;color:${STORY_SUB};">${escapeHtml(c.sub)}</span>` : '') +
         '</td>'
-      : '<td width="48%" style="width:48%;">&nbsp;</td>';
+      : '<td width="48%">&nbsp;</td>';
   const rows = [];
   for (let i = 0; i < cards.length; i += 2) {
     rows.push(
-      `<tr>${card(cards[i])}<td width="4%" style="width:4%;font-size:1px;line-height:1px;">&nbsp;</td>${card(cards[i + 1])}</tr>`
+      `<tr>${card(cards[i])}<td width="4%" style="font-size:1px;">&nbsp;</td>${card(cards[i + 1])}</tr>`
     );
     if (i + 2 < cards.length) {
-      rows.push('<tr><td colspan="3" height="10" style="height:10px;font-size:1px;line-height:1px;">&nbsp;</td></tr>');
+      rows.push('<tr><td colspan="3" height="10" style="font-size:1px;">&nbsp;</td></tr>');
     }
   }
-  // Separate borders, so each card keeps its own rounded box.
-  return `${chartTable({ style: 'border-collapse:separate;margin:14px 0 18px;', padding: 6 })}\n${rows.join('\n')}\n</table>`;
+  return `${chartTable({ style: 'margin:14px 0 18px;', padding: 6 })}\n${rows.join('\n')}\n</table>`;
 }
 
 // The page's horizontal bars (topics, targets), read back from its own rows.
@@ -951,17 +964,14 @@ function timelineHtml(wrap) {
           const when = end === start ? shortDate(start) : `${shortDate(start)}–${shortDate(end)}`;
           const title = n ? ` title="${escapeHtml(`${when}: ${n}`)}"` : '';
           const w = cellWidth((length / cols) * 100);
-          return (
-            `<td colspan="${length}" width="${w}" height="13" bgcolor="${shade}"${title}` +
-            ` style="width:${w};height:13px;background-color:${shade};">&nbsp;</td>`
-          );
+          return `<td colspan="${length}" width="${w}" height="13" bgcolor="${shade}"${title}>&nbsp;</td>`;
         })
         .join('');
       return (
         '<tr>' +
-        `<td width="26%" align="right" valign="middle" style="width:26%;padding:2px 8px 2px 0;font-size:12.5px;line-height:1.3;">` +
-        `${escapeHtml(name)}${count ? `<br><span style="font-size:11px;color:#777777;">${escapeHtml(count)}</span>` : ''}</td>` +
-        `<td valign="middle" style="padding:2px 0;">${barTable('', 1)}<tr>${cells}</tr></table></td>` +
+        `<td width="26%" align="right" valign="middle">` +
+        `${escapeHtml(name)}${count ? `<br><span style="font-size:11px;color:#777;">${escapeHtml(count)}</span>` : ''}</td>` +
+        `<td valign="middle">${barTable('', 1)}<tr>${cells}</tr></table></td>` +
         '</tr>'
       );
     })
@@ -970,14 +980,17 @@ function timelineHtml(wrap) {
   // The first and last date, under the strips and lined up with them.
   const axis =
     '<tr>' +
-    '<td width="26%" style="width:26%;">&nbsp;</td>' +
-    `<td>${chartTable()}<tr>` +
-    `<td style="font-size:11px;color:#777777;">${escapeHtml(longDate(dates[0]))}</td>` +
-    `<td align="right" style="font-size:11px;color:#777777;">${escapeHtml(longDate(dates[span]))}</td>` +
+    '<td width="26%">&nbsp;</td>' +
+    `<td>${chartTable({ style: 'font-size:11px;color:#777;' })}<tr>` +
+    `<td>${escapeHtml(longDate(dates[0]))}</td>` +
+    `<td align="right">${escapeHtml(longDate(dates[span]))}</td>` +
     '</tr></table></td>' +
     '</tr>';
 
-  return `${chartTable({ style: 'margin:6px 0 10px;' })}\n${strips}\n${axis}\n</table>`;
+  return `${chartTable({
+    style: 'font-size:12.5px;line-height:1.3;margin:6px 0 10px;',
+    padding: 3,
+  })}\n${strips}\n${axis}\n</table>`;
 }
 
 // A table stays a table: its own lines, a shaded header row and the old
@@ -1016,7 +1029,7 @@ function dataTableHtml(node) {
   // for what they do not. A cell then only carries its own border, which keeps
   // a long appendix from doubling the size of the story.
   return `${chartTable({
-    style: 'margin:8px 0 12px;font-size:13px;line-height:1.45;',
+    style: 'border-collapse:collapse;margin:8px 0 12px;font-size:13px;line-height:1.45;',
     padding: 6,
     border: 1,
   })}\n${head}\n<tbody>\n${body}\n</tbody>\n</table>`;
@@ -1028,9 +1041,13 @@ const cardHtml = (inner) =>
   `<div style="border:1px solid ${STORY_LINE};border-radius:10px;padding:14px 16px;margin:16px 0;">\n${inner}\n</div>`;
 
 // Walks the report's elements in order and writes each one as story HTML.
-function blocksHtml(node, out) {
+// `opts` says which of the heavy parts to leave out, so a story that is too
+// big for the CMS can be built again smaller (see reportStoryHtml).
+function blocksHtml(node, out, opts = {}) {
   for (const child of node.children) {
     if (child.matches('h1, .rp-axis-title, .rp-axis, .rp-tl-axis')) continue;
+    if (opts.noAppendix && child.matches('.rp-appendix')) continue;
+    if (opts.noThemeLists && child.matches('.rp-fc-list')) continue;
 
     if (child.matches('.rp-masthead')) {
       out.push(`<p>${escapeHtml([...child.children].map((c) => squash(c.textContent)).join(' · '))}</p>`);
@@ -1049,7 +1066,7 @@ function blocksHtml(node, out) {
       if (html) out.push(`<p>${html}</p>`);
     } else if (child.matches('.rp-chart, .rp-box, .rp-notes')) {
       // A card, with everything inside it drawn the same way.
-      const inner = blocksHtml(child, []).filter(Boolean).join('\n');
+      const inner = blocksHtml(child, [], opts).filter(Boolean).join('\n');
       if (inner) out.push(cardHtml(inner));
     } else if (child.matches('.rp-stats')) {
       out.push(statsHtml(child));
@@ -1062,7 +1079,7 @@ function blocksHtml(node, out) {
       // The two month charts, as one bar a month.
       const merged = monthChartHtml(child);
       if (merged) out.push(merged);
-      else blocksHtml(child, out);
+      else blocksHtml(child, out, opts);
     } else if (child.matches('.rp-colchart')) {
       // One month chart on its own, when the pair above could not be merged.
       const title = squash(child.querySelector('h4')?.textContent);
@@ -1097,7 +1114,7 @@ function blocksHtml(node, out) {
       );
     } else if (child.children.length) {
       // section, figure, footer, a box or column wrapper: what is inside it.
-      blocksHtml(child, out);
+      blocksHtml(child, out, opts);
     } else {
       // Anything else that holds text is kept as a paragraph.
       const html = inlineHtml(child);
@@ -1107,9 +1124,47 @@ function blocksHtml(node, out) {
   return out;
 }
 
-// The whole report article as one HTML string, one tag per line — the shape
-// of the sample's `story`.
-const reportStoryHtml = () => blocksHtml(report, []).filter(Boolean).join('\n');
+// How much `story` the CMS will take. A month drawn as charts is far bigger
+// than the list of numbers the story used to be, and sending too much came
+// back as a 200 whose body read
+// {"errorMessage":"Internal Server Error","errorCode":"500"} with no story
+// created — the mark of a database column that cannot hold it. 60,000 bytes
+// stays inside a 64 KB column. It is counted in bytes, not in letters, because
+// a Hindi or Bangla headline takes three bytes a letter.
+const MAX_STORY_BYTES = 60000;
+
+const byteSize = (html) => new TextEncoder().encode(html).length;
+
+// What the last story had to leave out, for the line under the button.
+let storyNote = '';
+
+// The whole report article as one HTML string, one tag per line — the shape of
+// the sample's `story`. When it comes out too big for the CMS it is built
+// again without its heaviest parts, in this order: the appendix (a row per
+// fact-check, and the least like an article), then the fact-checks listed
+// under each theme. Every section, every word and every chart stays.
+function reportStoryHtml() {
+  const tries = [
+    { opts: {}, left: '' },
+    { opts: { noAppendix: true }, left: 'the appendix table' },
+    {
+      opts: { noAppendix: true, noThemeLists: true },
+      left: 'the appendix table and the fact-checks listed under each theme',
+    },
+  ];
+  let html = '';
+  for (const { opts, left } of tries) {
+    html = blocksHtml(report, [], opts).filter(Boolean).join('\n');
+    storyNote = left ? `Left out to fit the CMS's size limit: ${left}.` : '';
+    if (byteSize(html) <= MAX_STORY_BYTES) break;
+  }
+  // Nothing left to drop and still too big: it is sent anyway — the CMS may
+  // take it — but the editor is told, since this is what a refusal looks like.
+  if (byteSize(html) > MAX_STORY_BYTES) {
+    storyNote += ` The story is still ${Math.round(byteSize(html) / 1000)} KB, which the CMS may refuse; a shorter date range makes it smaller.`;
+  }
+  return html;
+}
 
 // The createFeedV2 payload: one flat object, the same shape (and the same
 // keys) as the main page's Create Feed sends, because it goes through the same
@@ -1257,6 +1312,11 @@ storyBtn.addEventListener('click', async () => {
   console.log('👉 SessionId:', '(added by the server, from .env)');
   console.log('👉 CategoryId:', '(added by the server, from .env)');
   console.log('👉 Payload:', JSON.stringify(payload, null, 2));
+  console.log(
+    '👉 Story size:',
+    `${byteSize(payload.story).toLocaleString()} bytes of HTML`,
+    storyNote || '(nothing left out)'
+  );
 
   setStoryLoading(true);
   try {
@@ -1277,13 +1337,22 @@ storyBtn.addEventListener('click', async () => {
     if (!res.ok) {
       throw new Error(data ? extractErrorMessage(data, res.status) : text.slice(0, 300));
     }
+    // The CMS can answer 200 and still have made nothing, putting the trouble
+    // in the body instead: {"errorMessage":"Internal Server Error",
+    // "errorCode":"500"}. So a reply with no id that names an error is a
+    // failure, whatever the status code said — that is how a story too big for
+    // the CMS to store comes back.
+    const id = extractFeedId(data);
+    if (!id && data && (data.errorMessage || data.error || data.errorCode)) {
+      throw new Error(`The CMS did not make the story: ${text.slice(0, 300)}`);
+    }
     console.log('✅ Story created. Reply from the CMS:', data ?? text);
 
     // One short line; the raw reply only when it has no id, so a surprise
-    // answer is never hidden.
-    const id = extractFeedId(data);
+    // answer is never hidden, and under it what the story had to leave out.
     const done = '✅ Story created successfully!';
-    showStoryResult(id ? `${done} (ID: ${id})` : `${done}\n${text}`.trim(), false);
+    const lines = [id ? `${done} (ID: ${id})` : `${done}\n${text}`.trim(), storyNote];
+    showStoryResult(lines.filter(Boolean).join('\n'), false);
     showToast(done);
   } catch (err) {
     console.error(err);
